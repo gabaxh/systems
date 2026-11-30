@@ -19,6 +19,7 @@ package main
 import (
 	"math"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -254,7 +255,7 @@ func TestTheLoopKeepsTheRamp(t *testing.T) {
 func TestSpeedLoopDefaults(t *testing.T) {
 	var s SpeedLoopConfig
 	applySpeedLoopDefaults(&s)
-	if s != defaultSpeedLoop() {
+	if !reflect.DeepEqual(s, defaultSpeedLoop()) {
 		t.Errorf("an empty configuration became %+v; want the defaults %+v", s, defaultSpeedLoop())
 	}
 	s = SpeedLoopConfig{IntegralGainPerSecond: 2}
@@ -301,6 +302,19 @@ func (w *coupledWheels) advance(commands [4]float64, dt float64) {
 // end, in RPM: how hard the wheels push against each other.
 func fightOver(t *testing.T, cfg SpeedLoopConfig, scale [4]float64, seconds float64) float64 {
 	t.Helper()
+	commands, _ := driveStraight(t, cfg, scale, seconds)
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for _, c := range commands {
+		lo, hi = math.Min(lo, c), math.Max(hi, c)
+	}
+	return hi - lo
+}
+
+// driveStraight drives the machine at 0.5 m/s straight for the given time and
+// returns each wheel's command at the end, in RPM, and how fast the machine
+// truly turns its wheels.
+func driveStraight(t *testing.T, cfg SpeedLoopConfig, scale [4]float64, seconds float64) ([4]float64, float64) {
+	t.Helper()
 	d, _, _ := drivingDrivetrain(t, calibrated())
 	applySpeedLoopDefaults(&cfg)
 	d.cfg.SpeedLoop = cfg
@@ -330,11 +344,7 @@ func fightOver(t *testing.T, cfg SpeedLoopConfig, scale [4]float64, seconds floa
 			}
 		}
 	}
-	lo, hi := math.Inf(1), math.Inf(-1)
-	for _, c := range commands {
-		lo, hi = math.Min(lo, c), math.Max(hi, c)
-	}
-	return hi - lo
+	return commands, w.rpm
 }
 
 // One tyre reading 5% fast is an error no set of wheel speeds can clear: the
@@ -399,4 +409,59 @@ func sharedOnASlope(load float64) float64 {
 		}
 	}
 	return wheels[0].rpm
+}
+
+// The front right encoder of 20 November reads 0.906 of what its wheel rolls.
+// With the vehicle's gains (differential 0.6), its own correction pushes that
+// motor harder than the other three, all the time, and its share of the mean
+// error drives the machine too fast. Left out of the loop, it drives at its
+// target with the slope the others learn: the four commands agree, and the
+// machine goes at the speed asked.
+func TestAnUntrustedEncoderIsLeftOutOfTheLoop(t *testing.T) {
+	scale := [4]float64{1, 0.906, 1, 1} // node 2, the front right
+	vehicle := defaultSpeedLoop()
+	vehicle.ProportionalGain, vehicle.IntegralGainPerSecond = 0.6, 3
+	kd := 0.6
+	vehicle.DifferentialGain = &kd
+
+	excess := func(c [4]float64) float64 { return c[1] - (c[0]+c[2]+c[3])/3 }
+	trusted, trustedRPM := driveStraight(t, vehicle, scale, 15)
+	vehicle.UntrustedEncoders = []int{2}
+	untrusted, untrustedRPM := driveStraight(t, vehicle, scale, 15)
+	ref := 0.5 / 1.339 * 60 // what the machine should turn at, roughly: the tyres differ by a percent or two
+	t.Logf("trusted: the front right commanded %+.2f RPM over the others, the machine at %.2f RPM; "+
+		"untrusted: %+.2f RPM, the machine at %.2f RPM (about %.1f asked)",
+		excess(trusted), trustedRPM, excess(untrusted), untrustedRPM, ref)
+	if excess(trusted) < 1 {
+		t.Fatalf("trusted, the front right was pushed only %+.2f RPM over the others: the test's encoder is not bad enough", excess(trusted))
+	}
+	if math.Abs(excess(untrusted)) > 0.3 {
+		t.Errorf("untrusted, the front right is still commanded %+.2f RPM away from the others", excess(untrusted))
+	}
+	if trustedRPM-untrustedRPM < 0.2 {
+		t.Errorf("the machine turned %.2f RPM trusting the encoder and %.2f leaving it out; want it slower without the bad reading",
+			trustedRPM, untrustedRPM)
+	}
+}
+
+// With an integral each, an untrusted wheel has no loop to close and drives
+// open loop: its command is its reference.
+func TestAnUntrustedEncoderWithIntegralsEachIsOpenLoop(t *testing.T) {
+	scale := [4]float64{1, 0.906, 1, 1}
+	cfg := defaultSpeedLoop()
+	cfg.PerWheelIntegral = true
+	cfg.UntrustedEncoders = []int{2}
+	commands, _ := driveStraight(t, cfg, scale, 10)
+	ref := 0.5 / 1.349 * 60 // the front right's own reference, from its circumference
+	if math.Abs(commands[1]-ref) > 1 {
+		t.Errorf("the front right is commanded %.2f RPM; want about its reference, %.2f", commands[1], ref)
+	}
+}
+
+func TestTrusts(t *testing.T) {
+	cfg := defaultSpeedLoop()
+	cfg.UntrustedEncoders = []int{2}
+	if cfg.trusts(2) || !cfg.trusts(1) || !defaultSpeedLoop().trusts(2) {
+		t.Error("trusts does not follow untrustedEncoders")
+	}
 }

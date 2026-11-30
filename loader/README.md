@@ -426,6 +426,17 @@ at once.
 - **A wheel whose encoder goes quiet is driven open loop**, as before the loop,
   and the loader logs it. A dead encoder must not read as a stalled wheel to
   push ever harder on.
+- **A wheel whose encoder reads wrong can be left out**: `speedLoop.untrustedEncoders`
+  lists node IDs. Such a wheel takes no part in the mean error the shared
+  integral learns from, and gets no correction of its own; it drives at its
+  target and the slope the other wheels have learned (with `perWheelIntegral`,
+  open loop). Its encoder is still read and published, and the standstill and
+  the stall watchdog still use it. On 20 November the front right encoder, its
+  coupling to the motor broken and mended, read 0.906 of what the wheel rolled.
+  In the simulation, with the vehicle's gains, trusting it commands that wheel
+  1.3 RPM over the others at half a metre a second and drives the machine 2.6 %
+  fast; left out, the four commands agree and the speed is the one asked for.
+  The cartographer leaves the same encoder out with `odometry.distanceFrom`.
 - **A motor commanded directly** (`PUT FrontLeft/setpoint`) is open loop, so bench
   measurements keep their meaning.
 - **`speedLoop.openLoop: true` turns the loop off**, and the vehicle drives exactly
@@ -532,6 +543,7 @@ Generated on the first run.
 | `speedLoop.openLoop` | false | `true` drives the wheels without the loop, as before it |
 | `speedLoop.freezeIntegralWhileSteering` | false | hold the wheels' integral while the joint swings; see [the wheels follow the joint](#the-wheels-follow-the-joint) |
 | `speedLoop.perWheelIntegral` / `differentialGain` | false / = `proportionalGain` | `true` gives each wheel its own integral, as before 8 October 2026; the gain on each wheel's difference from the others — see [holding speed on a slope](#holding-speed-on-a-slope) |
+| `speedLoop.untrustedEncoders` | none | node IDs of wheels whose encoder the loop leaves out — `[2]` for the front right — see [holding speed on a slope](#holding-speed-on-a-slope) |
 | `speedLoop.holdRelaxAfterSeconds` | 0 | seconds standing still before resting on the drivetrain; 0 holds actively always — see [standing still on a hill](#standing-still-on-a-hill) |
 | `speedLoop.creepMetres` / `maxCatches` | 0.02 / 3 | how far a resting vehicle may roll before it is caught, and how many catches in a minute mean holding for good |
 | `wheelStallPercent` / `wheelStallMs` | 40 / 2000 | the wheels' watchdog — see [when a wheel does not turn](#when-a-wheel-does-not-turn) |

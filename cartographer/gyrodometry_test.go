@@ -29,6 +29,10 @@ type scripted struct {
 	silent   func(t float64) bool    // the vigie answers 503
 	standing bool                    // the wheels are held, and heard only at the loader's heartbeat
 	jitter   bool                    // stamps lag the poll by a varying few milliseconds
+	// rightScale is what the right wheel reports of what it rolled; 0 is 1.
+	rightScale float64
+	// distanceFrom is odometry.distanceFrom.
+	distanceFrom string
 }
 
 func stillScript(float64) float64 { return 0 }
@@ -44,7 +48,11 @@ func (s scripted) run(t *testing.T, mode string, hold *int, seconds float64) (po
 	applyGyroDefaults(&cfg)
 	cfg.Mode, cfg.HoldMs = mode, hold
 	odo := defaultOdometry()
+	odo.DistanceFrom = s.distanceFrom
 	g := newGyrodometer(cfg, odo)
+	if s.rightScale == 0 {
+		s.rightScale = 1
+	}
 	var ivs []interval
 	g.onInterval = func(iv interval) { ivs = append(ivs, iv) }
 	if s.slip == nil {
@@ -61,7 +69,7 @@ func (s scripted) run(t *testing.T, mode string, hold *int, seconds float64) (po
 		left[i], right[i] = left[i-1], right[i-1]
 		if !s.standing {
 			left[i] += (v - w*odo.Track/2 + s.slip(tt)) * dt
-			right[i] += (v + w*odo.Track/2) * dt
+			right[i] += (v + w*odo.Track/2) * dt * s.rightScale
 		}
 		heading[i] = heading[i-1] + (s.yaw(tt)+s.bias)*dt
 	}
@@ -333,5 +341,83 @@ func TestASlipDoesNotBendTheMap(t *testing.T) {
 	}
 	if wheelsOnly < 5 {
 		t.Errorf("the wheels alone turned only %.2f°: the test does not slip", wheelsOnly)
+	}
+}
+
+// truth is where the script truly takes the axle over the intervals ivs
+// cover: the gyrodometer's first starts a poll after the start, and its last
+// ends lagMs before the newest reading.
+func (s scripted) truth(ivs []interval) pose {
+	const dt = 0.001
+	from := int(math.Round(ivs[0].t0.Sub(clock).Seconds() / dt))
+	to := int(math.Round(ivs[len(ivs)-1].t1.Sub(clock).Seconds() / dt))
+	var p pose
+	for i := from + 1; i <= to; i++ {
+		tt := float64(i) * dt
+		p = compose(p, arcStep(s.speed(tt)*dt, s.yaw(tt)*math.Pi/180*dt))
+	}
+	return p
+}
+
+// From either wheel and the gyro's turn, the axle's centre travels what the
+// two wheels together say it does.
+func TestOneWheelAndTheTurnGiveTheAxle(t *testing.T) {
+	const track = 0.6275
+	for _, c := range [][2]float64{{1, 1}, {0.8, 1.1}, {-0.3, 0.2}, {0.5, -0.5}} {
+		dl, dr := c[0], c[1]
+		dth := (dr - dl) / track
+		if l, r := axleTravel("left", dl, dth, track), axleTravel("right", dr, dth, track); !nearTo(l, (dl+dr)/2, 1e-12) || !nearTo(r, (dl+dr)/2, 1e-12) {
+			t.Errorf("wheels %.2f and %.2f m: %.4f from the left, %.4f from the right, want %.4f", dl, dr, l, r, (dl+dr)/2)
+		}
+	}
+}
+
+// The drive of 20 November: the front right encoder reports 0.906 of what its
+// wheel rolls. Weaving down 15 m, with the distance from both wheels the axle
+// comes out a few percent short, and the turn the wheels make up is what
+// gyrodometry is for; with the distance from the left wheel and the turn from
+// the gyro, the right wheel is not used at all and the axle is where it is.
+func TestABadRightEncoderIsLeftOut(t *testing.T) {
+	s := scripted{speed: steady(0.6), yaw: func(t float64) float64 { return 15 * math.Sin(2*math.Pi*t/8) }, rightScale: 0.906}
+	const seconds = 25.0
+	both, _ := s.run(t, "gyrodometry", nil, seconds)
+	s.distanceFrom = "left"
+	left, ivs := s.run(t, "gyrodometry", nil, seconds)
+	truth := s.truth(ivs)
+	errBoth := math.Hypot(both.x-truth.x, both.y-truth.y)
+	errLeft := math.Hypot(left.x-truth.x, left.y-truth.y)
+	t.Logf("after %.1f m: %.3f m and %.2f° out from both wheels, %.3f m and %.2f° from the left wheel and the gyro",
+		math.Hypot(truth.x, truth.y), errBoth, deg(wrapAngle(both.theta-truth.theta)), errLeft, deg(wrapAngle(left.theta-truth.theta)))
+	if errLeft > 0.02 || math.Abs(deg(wrapAngle(left.theta-truth.theta))) > 0.2 {
+		t.Errorf("from the left wheel and the gyro the axle is %.3f m and %.2f° out", errLeft, deg(wrapAngle(left.theta-truth.theta)))
+	}
+	if errBoth < 0.3 {
+		t.Errorf("from both wheels the axle is only %.3f m out: the test's right wheel is not bad enough", errBoth)
+	}
+	for _, iv := range ivs {
+		if !iv.fromGyro {
+			t.Fatalf("an interval at %s took its turn from the wheels", iv.t0.Format("15:04:05.000"))
+		}
+	}
+}
+
+// With one wheel trusted and the vigie silent for a while, the intervals
+// without a heading fall back on both wheels rather than leaving a hole.
+func TestOneWheelFallsBackOnBothWithoutTheGyro(t *testing.T) {
+	s := scripted{speed: steady(0.5), yaw: steady(0), distanceFrom: "left",
+		silent: func(t float64) bool { return t > 3 && t < 4 }}
+	moved, ivs := s.run(t, "gyrodometry", nil, 8)
+	fell := 0
+	for _, iv := range ivs {
+		if !iv.haveGyro {
+			fell++
+		}
+	}
+	if fell == 0 {
+		t.Fatal("no interval was without the gyro; the test tests nothing")
+	}
+	want := s.truth(ivs)
+	if !nearTo(moved.x, want.x, 0.005) || !nearTo(moved.y, want.y, 0.005) {
+		t.Errorf("the axle went to (%.3f, %.3f), want (%.3f, %.3f)", moved.x, moved.y, want.x, want.y)
 	}
 }

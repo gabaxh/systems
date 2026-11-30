@@ -187,6 +187,22 @@ follows the vehicle to the centimeter; without them every sweep is refused.
 - *Timing.* The wheels are read when a sweep is processed, not when it was
   taken, and a sweep is not de-skewed for motion during it. At walking pace
   that is a few centimeters.
+- *An encoder that cannot be trusted.* With `distanceFrom` `"left"` or
+  `"right"`, that wheel alone says how far the axle went, and the gyro how
+  far it turned: the axle's centre travels the wheel's distance plus (left)
+  or minus (right) half the track times the gyro's turn, which is exactly what
+  the two wheels together give when both are right. The other wheel is used
+  only for an interval the gyro is missing from. It needs gyrodometry on, in
+  mode `gyrodometry` or `gyro`; otherwise both wheels are used, and the log
+  says so.
+
+  On 20 November the front right encoder, its coupling to the motor broken and
+  mended, read 0.906 of the left's distance over the 281 m the gyro said were
+  straight: 9° a metre of turn that never happened, so gyrodometry took the
+  gyro's turn for 95 % of the intervals driven, and the distance, the mean of
+  the two, came out short. Over the run the two wheels said 1071.6 m; the left
+  wheel and the gyro say 1123.5 m, and the pose graph, after 280 loops, had
+  the path at 1122.4 m.
 
 | `odometry` field | default | |
 |---|---|---|
@@ -197,6 +213,7 @@ follows the vehicle to the centimeter; without them every sweep is refused.
 | `scannerMount` | 0, 0, 0° | forward, left, and yaw of the scanner from that axle's center |
 | `maxAgeMs` | 1500 | longer than the loader's one-second heartbeat |
 | `maxWheelSpeedMetresPerSecond` | 3 | bounds plausible motion between readings |
+| `distanceFrom` | `"both"` | `"left"` or `"right"`: that wheel for the distance, the gyro for the turn |
 
 **Check the defaults against the vehicle:** they assume the SF45/B is on the
 **front** half, over the axle, facing forward. If it is mounted elsewhere, say

@@ -80,6 +80,42 @@ type OdometryConfig struct {
 	// two readings, in m/s. More than that is not motion: it is the loader
 	// restarting and counting from zero again.
 	MaxWheelSpeed float64 `json:"maxWheelSpeedMetresPerSecond"`
+
+	// DistanceFrom is which wheels say how far the axle went: "both", the
+	// default, or "left" or "right" alone, for an axle with one encoder that
+	// cannot be trusted. One wheel cannot say how far the axle turned, so the
+	// gyro does, and needs gyrodometry on (mode gyrodometry or gyro); the
+	// axle's centre then travels the wheel's distance plus or minus half the
+	// track times the gyro's turn (see axleTravel). An interval with no gyro
+	// falls back on both wheels.
+	//
+	// On 20 November the front right encoder, whose coupling to the motor
+	// had broken and been mended, read 0.906 of the left's distance over
+	// 281 m the gyro said was straight: 9° of turn a metre that never
+	// happened, and up to 5 % on every distance.
+	DistanceFrom string `json:"distanceFrom,omitempty"`
+}
+
+// oneWheel is the wheel DistanceFrom names, or "" for both.
+func (c OdometryConfig) oneWheel() string {
+	switch c.DistanceFrom {
+	case "left", "right":
+		return c.DistanceFrom
+	}
+	return ""
+}
+
+// axleTravel is how far the centre of an axle went when one of its wheels,
+// "left" or "right", rolled s metres while the axle turned dth radians, to
+// the left positive: the left wheel is half the track inside a left turn, so
+// the centre travels s + track/2 · dth; the right wheel is outside it, and
+// the centre travels s − track/2 · dth. With dth the wheels' own
+// (dr − dl)/track, either gives (dl + dr)/2.
+func axleTravel(wheel string, s, dth, track float64) float64 {
+	if wheel == "right" {
+		return s - track/2*dth
+	}
+	return s + track/2*dth
 }
 
 // Mount places the scanner on its axle.

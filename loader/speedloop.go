@@ -77,6 +77,21 @@ type SpeedLoopConfig struct {
 	PerWheelIntegral bool     `json:"perWheelIntegral"`
 	DifferentialGain *float64 `json:"differentialGain"`
 
+	// UntrustedEncoders are the node IDs of wheels whose encoder the loop must
+	// not act on: one that reads, but not what its wheel rolls. Such a wheel
+	// is left out of the mean error the shared integral learns from and gets
+	// no correction of its own: its command is its reference and the shared
+	// integral, the slope the other wheels have learned. With
+	// PerWheelIntegral it drives open loop. Its encoder is still read and
+	// published; the standstill and the stall watchdog still use it.
+	//
+	// On 20 November the front right encoder, its coupling to the motor
+	// broken and mended, read 0.906 of what the wheel rolled. Its own
+	// correction, kd times how far its error was from the others', pushed
+	// that motor about 9 % harder than the other three, all the time, for a
+	// wheel that was already rolling with them.
+	UntrustedEncoders []int `json:"untrustedEncoders"`
+
 	// Standing still on a hill; see standstill. HoldRelaxAfterSeconds is how
 	// long the loop holds the vehicle actively before letting the drivetrain
 	// hold it, 0 for always: the default, until someone has seen that this
@@ -106,6 +121,16 @@ func (s SpeedLoopConfig) differentialGain() float64 {
 		return s.ProportionalGain
 	}
 	return math.Max(0, *s.DifferentialGain)
+}
+
+// trusts says whether the loop may act on the encoder of the wheel at node.
+func (s SpeedLoopConfig) trusts(node int) bool {
+	for _, n := range s.UntrustedEncoders {
+		if n == node {
+			return false
+		}
+	}
+	return true
 }
 
 func applySpeedLoopDefaults(s *SpeedLoopConfig) {
@@ -149,6 +174,9 @@ type speedLoop struct {
 	integral  float64 // RPM
 	measured  float64 // RPM, from the last two frames
 	haveSpeed bool
+	// untrusted is a wheel whose encoder the shared loop leaves out (see
+	// SpeedLoopConfig.UntrustedEncoders). Set each cycle, after measure.
+	untrusted bool
 
 	frameAt  time.Time // the newest frame used
 	frameRev float64   // and its revolutions
@@ -301,7 +329,7 @@ func (sh *sharedLoop) step(cfg SpeedLoopConfig, loops []*speedLoop, fullRPM floa
 		if s.open {
 			open++
 		}
-		if s.open || !s.haveSpeed {
+		if s.open || !s.haveSpeed || s.untrusted {
 			continue
 		}
 		sum += s.reference - s.measured
@@ -335,7 +363,7 @@ func (sh *sharedLoop) step(cfg SpeedLoopConfig, loops []*speedLoop, fullRPM floa
 		switch {
 		case s.open:
 			commands[i] = s.reference
-		case !s.haveSpeed:
+		case !s.haveSpeed || s.untrusted:
 			commands[i] = s.reference + math.Max(-cfg.MaxCorrectionRPM, math.Min(cfg.MaxCorrectionRPM, sh.integral))
 		default:
 			c := own(s) + sh.integral
@@ -352,10 +380,13 @@ func (sh *sharedLoop) step(cfg SpeedLoopConfig, loops []*speedLoop, fullRPM floa
 func (sh *sharedLoop) learn(cfg SpeedLoopConfig, mean, dt float64, loops []*speedLoop, own func(*speedLoop) float64, fullRPM float64) {
 	high, low := math.Inf(1), math.Inf(-1)
 	for _, s := range loops {
-		if s.open || !s.haveSpeed {
+		if s.open || (!s.haveSpeed && !s.untrusted) {
 			continue
 		}
-		p := own(s)
+		p := 0.0 // an untrusted wheel gets the integral alone, inside full scale too
+		if !s.untrusted {
+			p = own(s)
+		}
 		high = math.Min(high, math.Min(cfg.MaxCorrectionRPM, fullRPM-s.reference)-p)
 		low = math.Max(low, math.Max(-cfg.MaxCorrectionRPM, -fullRPM-s.reference)-p)
 	}

@@ -257,6 +257,10 @@ type gyrodometer struct {
 	track      float64
 	maxSpeed   float64
 	wheelStale time.Duration
+	// oneWheel is the wheel that alone says how far the axle went, "left" or
+	// "right", the turn then always the gyro's; "" for both (see
+	// OdometryConfig.DistanceFrom).
+	oneWheel string
 
 	left, right, heading history
 	last                 time.Time // where the last interval ended
@@ -284,6 +288,10 @@ func newGyrodometer(g GyroConfig, o OdometryConfig) *gyrodometer {
 	if stale := time.Duration(o.MaxAgeMs) * time.Millisecond; stale+time.Second > keep {
 		keep = stale + time.Second
 	}
+	oneWheel := o.oneWheel()
+	if g.Mode == "odometry" {
+		oneWheel = "" // the wheels alone: both, or nothing says how far it turned
+	}
 	return &gyrodometer{
 		mode:       g.Mode,
 		interval:   time.Duration(g.IntervalMs) * time.Millisecond,
@@ -294,6 +302,7 @@ func newGyrodometer(g GyroConfig, o OdometryConfig) *gyrodometer {
 		track:      o.Track,
 		maxSpeed:   o.MaxWheelSpeed,
 		wheelStale: time.Duration(o.MaxAgeMs) * time.Millisecond,
+		oneWheel:   oneWheel,
 		left:       history{keep: keep},
 		right:      history{keep: keep},
 		heading:    history{keep: keep},
@@ -340,21 +349,41 @@ func (g *gyrodometer) compare(t0, t1 time.Time) {
 	r0, _, okR0 := g.right.at(t0)
 	l1, newL, okL1 := g.left.at(t1)
 	r1, newR, okR1 := g.right.at(t1)
-	if !(okL0 && okR0 && okL1 && okR1) {
+	okL := okL0 && okL1 && t1.Sub(newL) <= g.wheelStale
+	okR := okR0 && okR1 && t1.Sub(newR) <= g.wheelStale
+	// With one wheel trusted, only it is needed; the other only if the gyro
+	// is missing, which is checked once it is known.
+	needL, needR := g.oneWheel != "right", g.oneWheel != "left"
+	if (needL && !(okL0 && okL1)) || (needR && !(okR0 && okR1)) {
 		g.failed = fmt.Errorf("no wheel readings around %s", t0.Format("15:04:05.000"))
 		return
 	}
-	if age := t1.Sub(newL); age > g.wheelStale {
+	if age := t1.Sub(newL); needL && age > g.wheelStale {
 		g.failed = fmt.Errorf("left wheel reading is %d ms old", age.Milliseconds())
 		return
 	}
-	if age := t1.Sub(newR); age > g.wheelStale {
+	if age := t1.Sub(newR); needR && age > g.wheelStale {
 		g.failed = fmt.Errorf("right wheel reading is %d ms old", age.Milliseconds())
 		return
 	}
 	T := t1.Sub(t0).Seconds()
-	iv := interval{t0: t0, t1: t1, dl: l1 - l0, dr: r1 - r0}
-	if !plausible(iv.dl, iv.dr, T, g.maxSpeed) {
+	iv := interval{t0: t0, t1: t1}
+	if okL {
+		iv.dl = l1 - l0
+	}
+	if okR {
+		iv.dr = r1 - r0
+	}
+	// With one wheel trusted, only it has to be plausible: the other is the
+	// one that cannot be trusted, and it is used only if the gyro is missing.
+	pl, pr := iv.dl, iv.dr
+	switch g.oneWheel {
+	case "left":
+		pr = pl
+	case "right":
+		pl = pr
+	}
+	if !plausible(pl, pr, T, g.maxSpeed) {
 		g.failed = &discontinuity{fmt.Sprintf(
 			"the wheels jumped %.2f and %.2f m in %.2f s — taken as the loader restarting, not as motion", iv.dl, iv.dr, T)}
 		return
@@ -384,11 +413,33 @@ func (g *gyrodometer) compare(t0, t1 time.Time) {
 		}
 	}
 
+	// One wheel cannot say how far the axle turned: the gyro says, whatever
+	// the mode, and the wheel says how far.
+	ds := (iv.dl + iv.dr) / 2
+	if g.oneWheel != "" && g.mode != "odometry" {
+		switch {
+		case iv.haveGyro:
+			iv.fromGyro = true
+			s := iv.dl
+			if g.oneWheel == "right" {
+				s = iv.dr
+			}
+			ds = axleTravel(g.oneWheel, s, iv.turnGyro, g.track)
+		case !okL || !okR:
+			g.failed = fmt.Errorf("no gyro for the interval at %s, and no reading of the other wheel to fall back on", t0.Format("15:04:05.000"))
+			return
+		case !plausible(iv.dl, iv.dr, T, g.maxSpeed):
+			// No gyro to fall back from, and the other wheel jumped.
+			g.failed = &discontinuity{fmt.Sprintf(
+				"no gyro for this interval, and the wheels jumped %.2f and %.2f m in %.2f s", iv.dl, iv.dr, T)}
+			return
+		}
+	}
 	turn := iv.turnWheels
 	if iv.fromGyro {
 		turn = iv.turnGyro
 	}
-	g.moved = compose(g.moved, arcStep((iv.dl+iv.dr)/2, turn))
+	g.moved = compose(g.moved, arcStep(ds, turn))
 	g.any = true
 	if iv.haveGyro {
 		g.gyroTurn += iv.turnGyro

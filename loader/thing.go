@@ -501,6 +501,18 @@ func newResource(configuredAsset usecases.ConfigurableAsset, sys *components.Sys
 	log.Printf("loader: wheel circumferences %.4f / %.4f m front, %.4f / %.4f m back (left / right)",
 		cfg.Geometry.circumferenceAt(frontLeft), cfg.Geometry.circumferenceAt(frontRight),
 		cfg.Geometry.circumferenceAt(backLeft), cfg.Geometry.circumferenceAt(backRight))
+	for _, node := range cfg.SpeedLoop.UntrustedEncoders {
+		name := ""
+		for _, m := range cfg.Motors {
+			if m.NodeID == node && m.Kind == "wheel" {
+				name = m.Name
+			}
+		}
+		if name == "" {
+			log.Fatalf("loader: speedLoop.untrustedEncoders names node %d, which is not a wheel", node)
+		}
+		log.Printf("loader: the speed loop does not act on %s's encoder (node %d): it drives at its target and the slope the other wheels learn", name, node)
+	}
 
 	fd, err := openCAN(cfg.Interface)
 	if err != nil {
@@ -1071,12 +1083,18 @@ func (d *drivetrain) wheelsRawLocked(mode standMode) map[int]int16 {
 			continue
 		}
 		var note string
-		if cfg.PerWheelIntegral {
+		switch {
+		case cfg.PerWheelIntegral && !cfg.trusts(m.NodeID):
+			// No loop of its own to close on an encoder it cannot trust.
+			s.track(r, fresh)
+			out[m.NodeID] = clampToScale(s.reference * rpmToCommand)
+		case cfg.PerWheelIntegral:
 			var rpm float64
 			rpm, note = s.step(cfg, r, fresh, fullRPM)
 			out[m.NodeID] = clampToScale(rpm * rpmToCommand)
-		} else {
+		default:
 			note = s.measure(r, fresh)
+			s.untrusted = !cfg.trusts(m.NodeID)
 			nodes, loops = append(nodes, m.NodeID), append(loops, s)
 		}
 		if note != "" {

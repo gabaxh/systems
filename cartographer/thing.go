@@ -287,9 +287,22 @@ func newResource(uac usecases.ConfigurableAsset, sys *components.System) (*compo
 		rightCervice: wheelCervice(cfg.Odometry, "rightWheel", cfg.Odometry.RightNodeID, sys),
 		odo:          newOdometer(cfg.Odometry),
 	}
+	switch cfg.Odometry.DistanceFrom {
+	case "", "both", "left", "right":
+	default:
+		log.Fatalf(`cartographer: odometry.distanceFrom is %q; it is "both", "left" or "right"`, cfg.Odometry.DistanceFrom)
+	}
 	if cfg.Odometry.on() {
 		log.Printf("cartographer: odometry from the loader's wheels %d and %d (%s), %.4f m apart",
 			cfg.Odometry.LeftNodeID, cfg.Odometry.RightNodeID, axleName(cfg.Odometry), cfg.Odometry.Track)
+		if w := cfg.Odometry.oneWheel(); w != "" {
+			switch {
+			case !cfg.Gyro.on() || cfg.Gyro.Mode == "odometry":
+				log.Printf("cartographer: odometry.distanceFrom is %q, but one wheel needs the gyro to say how far the axle turned and gyrodometry is off or in mode odometry; both wheels are used", w)
+			default:
+				log.Printf("cartographer: how far the axle went from the %s wheel alone, and how far it turned from the gyro; the other wheel only when the gyro is missing", w)
+			}
+		}
 	} else {
 		log.Println("cartographer: odometry is switched off; each sweep starts from constant velocity")
 	}
