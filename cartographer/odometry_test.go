@@ -571,3 +571,35 @@ func TestAJumpInTheLaneIsNotMeasured(t *testing.T) {
 		t.Errorf("the axis found the other way round started a new stretch at %.2f rad", w.axis)
 	}
 }
+
+// The same corridor driven with the slight wobble a real vehicle has, a third
+// of a degree either way: the walls' heading, found in half-degree steps,
+// flips between sweeps. On 1 December the wheels' scale was measured only
+// two minutes into the drive, after the first two corridors had been driven
+// on the wheels alone, 3.5 m short; a stretch had ended at every flip.
+func TestAWobbleDoesNotStopTheScaleBeingMeasured(t *testing.T) {
+	closedCorridor(t)
+	const step = 0.07
+	left, right := 57.3, 57.3
+	tr := mappingTraits(func() (wheelSample, wheelSample, error) {
+		now := time.Now()
+		return wheelSample{left, now}, wheelSample{right, now}, nil
+	})
+	p := pose{x: 2}
+	start := time.Now()
+	for i := 0; p.x < 32; i++ {
+		p.theta = 0.35 * degree * math.Sin(0.9*float64(i))
+		tr.consume(sweepTo40(p, start.Add(time.Duration(i)*200*time.Millisecond)))
+		p.x += step
+		left += 0.9 * step
+		right += 0.9 * step
+	}
+	e := tr.at.x + 2 - (p.x - step)
+	t.Logf("wobbling: %d stretches measured, scale %.3f, the vehicle %.2f m out after 30 m", tr.wheels.updates, tr.wheels.factor(), e)
+	if tr.wheels.updates < 8 {
+		t.Errorf("only %d stretches measured in 30 m of straight corridor", tr.wheels.updates)
+	}
+	if math.Abs(e) > 0.4 {
+		t.Errorf("the vehicle is %.2f m from where it is", e)
+	}
+}

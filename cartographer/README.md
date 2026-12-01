@@ -204,6 +204,19 @@ follows the vehicle to the centimeter; without them every sweep is refused.
   2.81 m short with the wheels alone (`TestTheEndWallsSetTheWheelsScale`).
   The log says the scale every 20 stretches.
 
+  Going straight is judged by the odometry's own turn, the gyro's, at most a
+  degree a sweep, and a stretch keeps the direction it began with until the
+  heading strays 3° from it. The first version judged it by the front end's
+  heading, which down a corridor is the walls', found in half-degree steps:
+  it flips by a step between sweeps as often as not, and every flip ended
+  the stretch. On the afternoon of 1 December the first stretch was measured
+  two minutes into the drive, after the first two corridors; the lower block,
+  driven after it, came out 40.5 m between its sides' centrelines against
+  41.15 m measured, the upper block, driven mostly before, 37.2 m against
+  40.8 m. Down the simulated corridor with a third of a degree of wobble the
+  first version measured no stretch in 30 m; now it measures 13
+  (`TestAWobbleDoesNotStopTheScaleBeingMeasured`).
+
   Matching the far returns against the map was tried first, and does not
   work: the end walls in the map are drawn from the same short-reading poses,
   smeared over a metre, and the match follows the drift. It took the same

@@ -59,10 +59,19 @@ const (
 	maxWheelScale      = 1.4
 	stepSlackMetres    = 0.05
 	stepSlackFraction  = 0.3
-	// maxRangingTurn is how far the vehicle may turn between two sweeps and
-	// still be going straight enough to measure along: half a degree at
-	// 5 Hz is 2.5°/s.
-	maxRangingTurn = 0.5 * math.Pi / 180
+	// maxRangingTurn is how far the vehicle may turn between two sweeps, by
+	// the odometry's own account, and still be going straight enough to
+	// measure along: a degree at 5 Hz is 5°/s. maxStretchTurn is how far its
+	// heading may stray from where the stretch began before a new one is
+	// begun along the new heading.
+	//
+	// By the odometry's account, the gyro's or the wheels', and not the
+	// front end's: down a corridor the front end's heading is the walls',
+	// found in half-degree steps, and it flips by a step between sweeps as
+	// often as not. Judged by it, on 1 December a stretch ended at every
+	// flip, and the first was measured two minutes into the drive.
+	maxRangingTurn = 1 * math.Pi / 180
+	maxStretchTurn = 3 * math.Pi / 180
 )
 
 // wheelScale is what the wheels' distance is multiplied by, and the stretch of
@@ -111,6 +120,20 @@ func median(v []float64) float64 {
 	return v[len(v)/2]
 }
 
+// laneAxis is the direction to measure along for a vehicle heading heading:
+// the stretch's own, while the heading stays within maxStretchTurn of it,
+// so that a heading that wobbles does not re-aim the lane every sweep; and
+// the heading itself, to begin a new stretch, once it has strayed further.
+func (w *wheelScale) laneAxis(heading float64) float64 {
+	if w.have {
+		d := math.Abs(wrapAngle(heading - w.axis))
+		if math.Min(d, math.Pi-d) <= maxStretchTurn {
+			return w.axis
+		}
+	}
+	return heading
+}
+
 // observe is one sweep of a vehicle going straight along axis: the wheels
 // went rawAlong metres along it since the last sweep, unscaled, and the walls
 // are now ahead and behind (laneRanges). It says whether the scale was
@@ -118,7 +141,7 @@ func median(v []float64) float64 {
 func (w *wheelScale) observe(axis, rawAlong, ahead, behind float64) bool {
 	w.scale = w.factor()
 	turned := math.Abs(wrapAngle(axis - w.axis))
-	if !w.have || math.Min(turned, math.Pi-turned) > 3*math.Pi/180 {
+	if !w.have || math.Min(turned, math.Pi-turned) > maxStretchTurn {
 		*w = wheelScale{scale: w.scale, updates: w.updates, have: true, axis: axis, ahead: ahead, behind: behind}
 		return false
 	}

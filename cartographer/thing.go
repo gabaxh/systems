@@ -822,14 +822,15 @@ func (t *Traits) consume(sw *forms.ScanA_v1a) {
 	}
 	// The wheels' scale, measured along the way the vehicle is going: a ray
 	// along its heading meets a fixed wall as much nearer as it went (see
-	// wheelscale.go). Only while it goes straight; a turn ends the stretch.
-	if !first && haveOdometry && t.cfg.AlongRangeMetres > 0 &&
-		math.Abs(wrapAngle(at.theta-last.theta)) < maxRangingTurn {
+	// wheelscale.go). Only while it goes straight, by the odometry's own
+	// turn; a turn ends the stretch.
+	if !first && haveOdometry && t.cfg.AlongRangeMetres > 0 && math.Abs(raw.theta) < maxRangingTurn {
+		axis := t.wheels.laneAxis(at.theta)
 		c, s := math.Cos(last.theta), math.Sin(last.theta)
-		rawAlong := (c*raw.x-s*raw.y)*math.Cos(at.theta) + (s*raw.x+c*raw.y)*math.Sin(at.theta)
-		ahead, behind := laneRanges(at, at.theta, sw.Angles, sw.Distances, sw.Valid, t.cfg.AlongRangeMetres)
+		rawAlong := (c*raw.x-s*raw.y)*math.Cos(axis) + (s*raw.x+c*raw.y)*math.Sin(axis)
+		ahead, behind := laneRanges(at, axis, sw.Angles, sw.Distances, sw.Valid, t.cfg.AlongRangeMetres)
 		ranged = true
-		if t.wheels.observe(at.theta, rawAlong, ahead, behind) && (t.wheels.updates == 1 || t.wheels.updates%20 == 0) {
+		if t.wheels.observe(axis, rawAlong, ahead, behind) && (t.wheels.updates == 1 || t.wheels.updates%20 == 0) {
 			log.Printf("cartographer: the wheels' distance is scaled by %.3f, measured against the walls ahead and behind (%d stretches)", t.wheels.scale, t.wheels.updates)
 		}
 	}
