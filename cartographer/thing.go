@@ -67,6 +67,14 @@ type CartographerConfig struct {
 	// the vehicle is. Returns beyond it still go into the map.
 	MatchRangeMetres float64 `json:"matchRangeMetres"`
 
+	// AlongRangeMetres is how far out a return along a corridor's axis may
+	// be to measure, against the end wall it reaches, how far the vehicle
+	// went down the corridor: set beside the wheels' distance, that is the
+	// wheels' scale, applied to all they say (see wheelscale.go). Absent
+	// means 35 m; negative, off, and the wheels' distance is taken as it is,
+	// as before 2 December.
+	AlongRangeMetres float64 `json:"alongRangeMetres"`
+
 	// FreeRangeMetres is how far along a beam the cells are cleared. The
 	// return itself is drawn wherever it is; a long beam from a pose a
 	// fraction of a degree out would clear the walls it grazes (see
@@ -181,10 +189,13 @@ type Traits struct {
 	// drawn is where the last sweep drawn into the map was taken: a sweep is
 	// drawn once the vehicle has moved MinTravelMetres or turned
 	// MinTurnDegrees from it. A loop closure moves it with the vehicle.
-	drawn         pose
-	integrated    int
-	degenerate    int
-	wallHeadings  int // sweeps whose heading came from the walls, position from the wheels
+	drawn        pose
+	integrated   int
+	degenerate   int
+	wallHeadings int // sweeps whose heading came from the walls, position from the wheels
+	// wheels is the wheels' scale, measured down corridors against their end
+	// walls; consume's alone.
+	wheels        wheelScale
 	failures      int
 	usingOdometry bool
 }
@@ -246,6 +257,7 @@ func initTemplate() *components.UnitAsset {
 			GrowFitMetres:       12,
 			PollMs:              200,
 			MatchRangeMetres:    10,
+			AlongRangeMetres:    35,
 			FreeRangeMetres:     12,
 			MinTravelMetres:     0.10,
 			MinTurnDegrees:      5,
@@ -419,6 +431,9 @@ func applyDefaults(cfg *CartographerConfig) {
 	}
 	if cfg.PollMs <= 0 {
 		cfg.PollMs = 200
+	}
+	if cfg.AlongRangeMetres == 0 {
+		cfg.AlongRangeMetres = 35
 	}
 	if cfg.MatchRangeMetres <= 0 {
 		cfg.MatchRangeMetres = 10
@@ -725,7 +740,12 @@ func (t *Traits) consume(sw *forms.ScanA_v1a) {
 	// odometry's own position is never used: it lives in a frame that started
 	// wherever the loader was switched on.
 	odo, haveOdometry := t.odometryDelta(time.Now())
+	// The wheels' distance in the lidar's metres (see wheelscale.go); the
+	// turn is the wheels' or the gyro's, and is not scaled.
+	raw, last := odo, prior
 	if haveOdometry {
+		f := t.wheels.factor()
+		odo.x, odo.y = f*odo.x, f*odo.y
 		prior = compose(prior, odo)
 		t.mu.Lock()
 		t.usingOdometry = true
@@ -744,6 +764,7 @@ func (t *Traits) consume(sw *forms.ScanA_v1a) {
 
 	at, sharp := prior, true
 	wallsHeading := false // in a corridor, the walls set the heading
+	ranged := false       // the wheels' scale was measured on this sweep (below)
 	if !first {
 		m := g.match(prior, sw.Angles, sw.Distances, sw.Valid, t.cfg.Search)
 		at, sharp = m.at, m.sharp
@@ -760,12 +781,11 @@ func (t *Traits) consume(sw *forms.ScanA_v1a) {
 				// drift in 18 m. Driven down twice, a corridor then came out
 				// with each wall drawn twice. So where the view leaves only
 				// one direction free, the match sets the position across it.
-				if t.cfg.crossTrackFromWalls() {
-					if axis, ok := g.corridorAxis(m.at, m.score, sw.Angles, sw.Distances, sw.Valid); ok {
-						ux, uy := math.Cos(axis), math.Sin(axis)
-						along := (prior.x-m.at.x)*ux + (prior.y-m.at.y)*uy
-						at.x, at.y = m.at.x+along*ux, m.at.y+along*uy
-					}
+				axis, corridor := g.corridorAxis(m.at, m.score, sw.Angles, sw.Distances, sw.Valid)
+				if corridor && t.cfg.crossTrackFromWalls() {
+					ux, uy := math.Cos(axis), math.Sin(axis)
+					along := (prior.x-m.at.x)*ux + (prior.y-m.at.y)*uy
+					at.x, at.y = m.at.x+along*ux, m.at.y+along*uy
 				}
 				// The heading is another matter. Parallel walls say nothing
 				// about how far along them the vehicle is, but exactly which
@@ -799,6 +819,22 @@ func (t *Traits) consume(sw *forms.ScanA_v1a) {
 				return
 			}
 		}
+	}
+	// The wheels' scale, measured along the way the vehicle is going: a ray
+	// along its heading meets a fixed wall as much nearer as it went (see
+	// wheelscale.go). Only while it goes straight; a turn ends the stretch.
+	if !first && haveOdometry && t.cfg.AlongRangeMetres > 0 &&
+		math.Abs(wrapAngle(at.theta-last.theta)) < maxRangingTurn {
+		c, s := math.Cos(last.theta), math.Sin(last.theta)
+		rawAlong := (c*raw.x-s*raw.y)*math.Cos(at.theta) + (s*raw.x+c*raw.y)*math.Sin(at.theta)
+		ahead, behind := laneRanges(at, at.theta, sw.Angles, sw.Distances, sw.Valid, t.cfg.AlongRangeMetres)
+		ranged = true
+		if t.wheels.observe(at.theta, rawAlong, ahead, behind) && (t.wheels.updates == 1 || t.wheels.updates%20 == 0) {
+			log.Printf("cartographer: the wheels' distance is scaled by %.3f, measured against the walls ahead and behind (%d stretches)", t.wheels.scale, t.wheels.updates)
+		}
+	}
+	if !ranged {
+		t.wheels.have = false // turning, or no wheels: the stretch ends here
 	}
 
 	t.mu.Lock()

@@ -187,6 +187,27 @@ follows the vehicle to the centimeter; without them every sweep is refused.
 - *Timing.* The wheels are read when a sweep is processed, not when it was
   taken, and a sweep is not de-skewed for motion during it. At walking pace
   that is a few centimeters.
+- *A wheel that reads short or long.* Down a corridor nothing near by says
+  how far along it the vehicle is, so the map's corridors are as long as the
+  wheels say. On 1 December two corridors measured at 43.2 m wall to wall came
+  out 37.9 m and 40.1 m: the left front wheel read 6 to 12 % short, by more on
+  one floor than the other. Now the wheels' distance is scaled by what the
+  lidar measures: a ray along the vehicle's heading meets a fixed wall exactly
+  as much nearer or further as the vehicle went, whatever the wall's angle, so
+  while the vehicle goes straight the walls ahead and behind, within
+  `alongRangeMetres` (35 m) and 0.6 m of the line it drives on, say how far it
+  went. Every 2 m of wheels the ratio of the two updates the scale, the first
+  outright and then a third at a time, so that it follows the floor; a step
+  the wheels do not predict (someone in the lane, a door swinging open) is
+  left out. Down a simulated 40 m corridor with wheels 10 % short, the scale
+  comes out 1.111 and the vehicle 5 cm from the truth after 30 m, against
+  2.81 m short with the wheels alone (`TestTheEndWallsSetTheWheelsScale`).
+  The log says the scale every 20 stretches.
+
+  Matching the far returns against the map was tried first, and does not
+  work: the end walls in the map are drawn from the same short-reading poses,
+  smeared over a metre, and the match follows the drift. It took the same
+  test from 2.81 m to 2.08 m and no further.
 - *An encoder that cannot be trusted.* With `distanceFrom` `"left"` or
   `"right"`, that wheel alone says how far the axle went, and the gyro how
   far it turned: the axle's centre travels the wheel's distance plus (left)
@@ -214,6 +235,9 @@ follows the vehicle to the centimeter; without them every sweep is refused.
 | `maxAgeMs` | 1500 | longer than the loader's one-second heartbeat |
 | `maxWheelSpeedMetresPerSecond` | 3 | bounds plausible motion between readings |
 | `distanceFrom` | `"both"` | `"left"` or `"right"`: that wheel for the distance, the gyro for the turn |
+
+`alongRangeMetres` (35, in the main traits; negative for off) is how far out
+the walls ahead and behind may be to measure the wheels' scale.
 
 **Check the defaults against the vehicle:** they assume the SF45/B is on the
 **front** half, over the axle, facing forward. If it is mounted elsewhere, say

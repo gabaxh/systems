@@ -461,3 +461,113 @@ func TestStandingStillDrawsOnce(t *testing.T) {
 		t.Errorf("%d sweeps drawn standing still", tr.integrated)
 	}
 }
+
+// closedCorridor replaces the test walls, for one test, with a corridor 3 m
+// wide and 40 m long with a wall across each end.
+func closedCorridor(t *testing.T) {
+	t.Helper()
+	saved := testWalls
+	t.Cleanup(func() { testWalls = saved })
+	testWalls = []wall{{0, -1.5, 40, -1.5}, {0, 1.5, 40, 1.5}, {0, -1.5, 0, 1.5}, {40, -1.5, 40, 1.5}}
+}
+
+// sweepTo40 is a full turn, a return a degree, out to the 40 m the vigie
+// keeps.
+func sweepTo40(p pose, at time.Time) *forms.ScanA_v1a {
+	sw := sweep360(p, at)
+	for i, d := range sw.Distances {
+		if d > 40 {
+			sw.Valid[i] = false
+		}
+	}
+	return sw
+}
+
+// Down a corridor the walls near by cannot say how far along it the vehicle
+// is, and with wheels that read 10 % short the map's corridor comes out short
+// by as much, as two did on 1 December. Measured against the end walls in
+// range, the wheels' scale comes out 1/0.9, and the distance is the lidar's.
+func TestTheEndWallsSetTheWheelsScale(t *testing.T) {
+	closedCorridor(t)
+	drive := func(alongRange float64) (estimate, truth float64, fromFar int, scale float64) {
+		const step = 0.07
+		left, right := 57.3, 57.3
+		tr := mappingTraits(func() (wheelSample, wheelSample, error) {
+			now := time.Now()
+			return wheelSample{left, now}, wheelSample{right, now}, nil
+		})
+		tr.cfg.AlongRangeMetres = alongRange
+		p := pose{x: 2}
+		start := time.Now()
+		for i := 0; p.x < 32; i++ {
+			tr.consume(sweepTo40(p, start.Add(time.Duration(i)*200*time.Millisecond)))
+			p.x += step
+			left += 0.9 * step // the wheels read 10 % short
+			right += 0.9 * step
+		}
+		return tr.at.x + 2, p.x - step, tr.wheels.updates, tr.wheels.factor() // the map's origin is the first sweep, at x=2
+	}
+	wheelsAt, truth, _, _ := drive(-1)
+	farAt, _, used, scale := drive(35)
+	t.Logf("after %.1f m: the wheels alone put the vehicle at x=%.2f, %.2f m short; scaled against the end walls at x=%.2f, %.2f m out (%d stretches measured, scale %.3f)",
+		truth-2, wheelsAt, truth-wheelsAt, farAt, farAt-truth, used, scale)
+	if truth-wheelsAt < 1.5 {
+		t.Fatalf("the wheels alone came only %.2f m short: the test does not exercise the fix", truth-wheelsAt)
+	}
+	if math.Abs(farAt-truth) > 0.4 {
+		t.Errorf("with the wheels scaled the vehicle is %.2f m from where it is", farAt-truth)
+	}
+	if math.Abs(scale-1/0.9) > 0.02 {
+		t.Errorf("the wheels' scale came out %.3f; they read 0.9 of the distance, so want %.3f", scale, 1/0.9)
+	}
+}
+
+// Wheels that read true are left as they are: down the same corridor the scale
+// stays at 1 and the position with the truth.
+func TestTrueWheelsKeepTheirScale(t *testing.T) {
+	closedCorridor(t)
+	const step = 0.07
+	left, right := 57.3, 57.3
+	tr := mappingTraits(func() (wheelSample, wheelSample, error) {
+		now := time.Now()
+		return wheelSample{left, now}, wheelSample{right, now}, nil
+	})
+	p := pose{x: 2}
+	start := time.Now()
+	for i := 0; p.x < 20; i++ {
+		tr.consume(sweepTo40(p, start.Add(time.Duration(i)*200*time.Millisecond)))
+		p.x += step
+		left += step
+		right += step
+	}
+	if f := tr.wheels.factor(); math.Abs(f-1) > 0.01 || tr.wheels.updates == 0 {
+		t.Errorf("true wheels were scaled by %.3f after %d stretches", f, tr.wheels.updates)
+	}
+	if e := tr.at.x + 2 - (p.x - step); math.Abs(e) > 0.1 {
+		t.Errorf("true wheels, scaled, put the vehicle %.2f m out", e)
+	}
+}
+
+// A step that is not what the wheels predict — someone walking into the
+// lane, a door swinging open — is not measured: it ends the stretch, and
+// the scale is what the steps either side of it say.
+func TestAJumpInTheLaneIsNotMeasured(t *testing.T) {
+	var w wheelScale
+	ahead, behind := 30.0, 5.0
+	w.observe(0, 0, ahead, behind)
+	for k := 0; k < 60; k++ {
+		ahead, behind = ahead-0.05, behind+0.05 // 5 cm a sweep, by the lidar
+		a := ahead
+		if k == 20 {
+			a = 3 // someone in the lane
+		}
+		w.observe(0, 0.045, a, behind) // the wheels say 4.5 cm
+	}
+	if math.Abs(w.factor()-0.05/0.045) > 0.01 {
+		t.Errorf("scale %.3f, want %.3f", w.factor(), 0.05/0.045)
+	}
+	// Turned round, the same corridor: the stretch carries on.
+	if w.observe(math.Pi, -0.045, behind+0.05, ahead-0.05); w.axis != 0 {
+		t.Errorf("the axis found the other way round started a new stretch at %.2f rad", w.axis)
+	}
+}
