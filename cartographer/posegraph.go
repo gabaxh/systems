@@ -201,14 +201,17 @@ func (g *poseGraph) assemble(model linearModel) system {
 }
 
 // solve is the damped step: (H + λ·diag(H)) Δx = −b, with node 0 held fixed,
-// by conjugate gradients preconditioned with the chain of keyframes.
+// by a sparse factorisation in minimum-degree order (see cholesky.go).
 //
-// Conjugate gradients rather than a factorisation, because H is as sparse as
-// the graph and needs only multiplying by; a factorisation in the order the
-// keyframes were taken fills in every block between the two ends of each
-// loop.
+// Until 1 December it was conjugate gradients, preconditioned with the chain
+// of keyframes, which is still what is used if a pivot will not invert. It
+// was chosen because a factorisation in the order the keyframes were taken
+// fills in every block between the two ends of each loop; in minimum-degree
+// order it does not. And conjugate gradients slows with every loop: on the
+// drive of 30 November a closure's optimisations took 4.4 s at 234 loops, and
+// 0.12 s factorised.
 //
-// The preconditioner is what makes it fast, and the first one tried was not.
+// The preconditioner is what made it fast, and the first one tried was not.
 // Preconditioned only by its diagonal blocks, conjugate gradients on a chain
 // of n keyframes needs of the order of n iterations — a chain is as badly
 // conditioned as a matrix gets, its stiffness falling with the square of its
@@ -247,6 +250,11 @@ func (g *poseGraph) linearSolver(sys system, lambda float64) (func(rhs [][3]floa
 			d[c][c] += lambda*d[c][c] + 1e-9
 		}
 		damped[i] = d
+	}
+	// Directly, by a sparse factorisation (see cholesky.go); conjugate
+	// gradients below only if a pivot will not invert.
+	if f, ok := factorBlocks(n, damped, edges, sys.off); ok {
+		return f.solve, true
 	}
 	precondition, ok := chainPreconditioner(edges, sys.off, damped)
 	if !ok {

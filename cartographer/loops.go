@@ -726,6 +726,9 @@ func (t *Traits) applyClosure(g *grid, snap *memory, nodes []pose) pose {
 	// The vehicle is near the newest keyframe, and moves with it. So does
 	// its velocity, which is in the map frame.
 	t.at = compose(correction, t.at)
+	// The last sweep drawn moves too: it was taken near the vehicle, and the
+	// next sweep is drawn by how far it is from there.
+	t.drawn = compose(correction, t.drawn)
 	c, s := math.Cos(correction.theta), math.Sin(correction.theta)
 	t.vx, t.vy = c*t.vx-s*t.vy, s*t.vx+c*t.vy
 	// A sweep being matched against the old grid right now finds out from

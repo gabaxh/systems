@@ -77,7 +77,7 @@ sequenceDiagram
             else the view cannot say (a plain corridor)
                 C->>C: with the wheels, keep the prior.<br/>Without them, refuse to map and say so
             end
-            C->>C: integrate, if the vehicle has moved far enough
+            C->>C: integrate, if the vehicle has moved 0.1 m or turned 5°<br/>since the last sweep integrated
         end
     end
 
@@ -370,8 +370,10 @@ sequenceDiagram
   did before 7 November. It must be found again from the next keyframe with
   the same correction. And once in the graph, it must agree with the rest,
   within `maxChi2`.
-- **Optimising.** Levenberg–Marquardt on the graph, by conjugate gradients
-  preconditioned by the chain of keyframes. A new loop starts from the headings
+- **Optimising.** Levenberg–Marquardt on the graph, each step solved by a
+  sparse factorisation of the system, one keyframe's 3 × 3 block at a time in
+  minimum-degree order (`cholesky.go`); conjugate gradients preconditioned by
+  the chain of keyframes only if a pivot will not invert. A new loop starts from the headings
   and then the positions solved alone, and is judged without a robust kernel;
   loops already accepted get a Cauchy kernel (`robustScale`), so that one
   later found to be wrong cannot fold the map.
@@ -639,3 +641,42 @@ It costs three solves of the graph per candidate, only for keyframes that
 have one: 22 ms per keyframe on the 392 keyframes and 6 loops of 18 November,
 37–40 conjugate-gradient iterations a solve. It grows with the graph and the
 loops in it; a long run with hundreds of loops is worth timing.
+
+**Driven on 30 November**, with the front right encoder left out
+(`odometry.distanceFrom`): one right-hand corridor this time, both blocks
+square. The start was a U-turn, and keyframes 4 to 8 came 1.0 to 2.5 m apart
+where they should be 0.5 m; a loop at keyframe 225 later took out 5.2 m.
+- **Slow driving drew nothing.** A sweep was drawn once the vehicle had moved
+  `minTravelMetres` (0.1 m) or turned `minTurnDegrees` (5°) since the sweep
+  before it, not since the last one drawn. At 5 Hz that is never below
+  0.5 m/s and 25°/s: in the U-turn, at 0.25 m/s and 12°/s, no sweep was drawn
+  for 10 s, so no keyframe was made either, and the matcher slid against a map
+  that had stopped growing. Over the drive, at 0.39 m/s on average, 2741 of
+  about 7250 sweeps were drawn. It is now measured from the last sweep drawn
+  (`TestASlowDriveIsStillDrawn`, `TestASlowTurnIsStillDrawn`), which roughly
+  doubles the sweeps kept, and with them the work of a redraw.
+- **The loop closer fell behind** from keyframe 620, 149 keyframes skipped.
+  On that graph a closure's two optimisations take 0.47 s and the window
+  (`searchSigmas`) 0.27 s; at the end, 892 keyframes and 234 loops, 1.87 s
+  and 0.88 s. Driving back over mapped corridors a closure comes every couple
+  of keyframes.
+
+**The optimiser factorises, 1 December.** Conjugate gradients, preconditioned
+with the chain, needed a few more iterations for every loop: 65 a solve with
+20 loops on 30 November, 750 with 234. Solved directly instead, by block
+elimination in minimum-degree order, the cost follows the graph's shape and
+hardly its loops:
+
+| on the graph of 30 November | conjugate gradients | factorised |
+|---|---|---|
+| a closure's two optimisations, 234 loops | 4.4 s | 0.12 s |
+| the window for 3 candidates (`searchSigmas`) | 0.88 s | 4 ms |
+| the drive replayed, every loop optimised | 169 s | 12.6 s |
+| the window on 20 November's graph, 1597 keyframes | 4.5 s | 13 ms |
+
+The replay puts the keyframes exactly where the run's own graph had them, and
+redraws the map the same 125 times. A shortcut was tried first: loops within
+a χ² of the graph as it stood went in without optimising. On the same replay
+at most 98 of the 234 loops were that close, and it saved at most a quarter
+of the time; it was taken out.
+

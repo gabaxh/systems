@@ -73,10 +73,11 @@ type CartographerConfig struct {
 	// grid.freeRange). Absent means 12 m; negative, no limit.
 	FreeRangeMetres float64 `json:"freeRangeMetres"`
 
-	// MinTravel and MinTurn are how far the vehicle must have moved before a
-	// sweep is folded into the map. Integrating every sweep from a standing
-	// vehicle burns the same evidence into the same cells until they saturate,
-	// which makes the map look confident about a view it only ever had once.
+	// MinTravel and MinTurn are how far the vehicle must have moved, since the
+	// last sweep folded into the map, before another is. Integrating every
+	// sweep from a standing vehicle burns the same evidence into the same
+	// cells until they saturate, which makes the map look confident about a
+	// view it only ever had once.
 	MinTravelMetres  float64 `json:"minTravelMetres"`
 	MinTurnDegrees   float64 `json:"minTurnDegrees"`
 	MinValidFraction float64 `json:"minValidFraction"`
@@ -177,11 +178,15 @@ type Traits struct {
 	// going last time.
 	vx, vy, vtheta float64
 	lastSweep      time.Time
-	integrated     int
-	degenerate     int
-	wallHeadings   int // sweeps whose heading came from the walls, position from the wheels
-	failures       int
-	usingOdometry  bool
+	// drawn is where the last sweep drawn into the map was taken: a sweep is
+	// drawn once the vehicle has moved MinTravelMetres or turned
+	// MinTurnDegrees from it. A loop closure moves it with the vehicle.
+	drawn         pose
+	integrated    int
+	degenerate    int
+	wallHeadings  int // sweeps whose heading came from the walls, position from the wheels
+	failures      int
+	usingOdometry bool
 }
 
 //-------------------------------------Instantiate a unit asset template
@@ -826,11 +831,19 @@ func (t *Traits) consume(sw *forms.ScanA_v1a) {
 
 	t.growToward(g, t.at, at)
 
-	moved := math.Hypot(at.x-t.at.x, at.y-t.at.y)
-	turned := math.Abs(wrapAngle(at.theta-t.at.theta)) * 180 / math.Pi
+	// How far the vehicle has come since the last sweep drawn, not since the
+	// last sweep. Measured from the last sweep, a vehicle under half a metre a
+	// second moves less than MinTravelMetres between two sweeps at 5 Hz, and
+	// nothing it saw was drawn: on 30 November, in a U-turn at a quarter of a
+	// metre a second, no sweep was drawn for 10 s, the matcher slid against a
+	// map that had stopped growing, the keyframes came 2.5 m apart, and of the
+	// drive's sweeps fewer than half reached the map.
+	moved := math.Hypot(at.x-t.drawn.x, at.y-t.drawn.y)
+	turned := math.Abs(wrapAngle(at.theta-t.drawn.theta)) * 180 / math.Pi
 	if first || moved >= t.cfg.MinTravelMetres || turned >= t.cfg.MinTurnDegrees {
 		t.growToFit(g, at, sw.Angles, sw.Distances, sw.Valid)
 		g.integrate(at, sw.Angles, sw.Distances, sw.Valid)
+		t.drawn = at
 		t.integrated++
 		if t.mem != nil {
 			t.mem.keep(at, sw)

@@ -388,3 +388,76 @@ func TestTheCorridorAxisIsFound(t *testing.T) {
 		}
 	}
 }
+
+// slowTraits is mappingTraits with the vehicle's thresholds: a sweep is drawn
+// once the vehicle has moved 0.1 m or turned 5°.
+func slowTraits(left, right *float64) *Traits {
+	tr := mappingTraits(func() (wheelSample, wheelSample, error) {
+		now := time.Now()
+		return wheelSample{*left, now}, wheelSample{*right, now}, nil
+	})
+	tr.cfg.MinTravelMetres, tr.cfg.MinTurnDegrees = 0.1, 5
+	return tr
+}
+
+// At a quarter of a metre a second a sweep at 5 Hz is 5 cm on from the last:
+// never 0.1 m from the sweep before it, but 0.1 m from the last sweep drawn
+// every other sweep. Measured from the sweep before, as until 30 November,
+// only the first sweep of the drive was drawn.
+func TestASlowDriveIsStillDrawn(t *testing.T) {
+	const step = 0.05
+	left, right := 57.3, 57.3
+	tr := slowTraits(&left, &right)
+	truth := pose{x: 2}
+	start := time.Now()
+	for i := 0; i <= 40; i++ {
+		tr.consume(scanAt(truth, start.Add(time.Duration(i)*200*time.Millisecond)))
+		truth.x += step
+		left += step
+		right += step
+	}
+	t.Logf("%d of 41 sweeps drawn over 2 m at 5 cm a sweep; the estimate at x=%.3f", tr.integrated, tr.at.x)
+	// Two steps of 5 cm come to a hair under 0.1 m as often as not, and then
+	// the third is drawn: every second or third sweep, 14 to 21 of them.
+	if tr.integrated < 14 || tr.integrated > 21 {
+		t.Errorf("%d sweeps drawn over 2 m; want one every 0.1 to 0.15 m, 14 to 21", tr.integrated)
+	}
+	if math.Abs(tr.at.x-2) > 0.1 {
+		t.Errorf("the estimate is at x=%.3f after driving 2 m", tr.at.x)
+	}
+}
+
+// Turning on the spot at 2.4° a sweep, a sweep is drawn every third, when the
+// turn since the last drawn reaches 5°.
+func TestASlowTurnIsStillDrawn(t *testing.T) {
+	const turn = 2.4 * math.Pi / 180
+	left, right := 57.3, 57.3
+	tr := slowTraits(&left, &right)
+	truth := pose{x: 2}
+	start := time.Now()
+	half := tr.cfg.Odometry.Track / 2 * turn
+	for i := 0; i <= 40; i++ {
+		tr.consume(scanAt(truth, start.Add(time.Duration(i)*200*time.Millisecond)))
+		truth.theta += turn
+		left -= half
+		right += half
+	}
+	t.Logf("%d of 41 sweeps drawn turning 96° at 2.4° a sweep", tr.integrated)
+	if tr.integrated < 12 || tr.integrated > 16 {
+		t.Errorf("%d sweeps drawn turning 96°; want one every 5°, about 14", tr.integrated)
+	}
+}
+
+// Standing still, nothing more is drawn after the first sweep, however long
+// the vehicle stands: the reason for the thresholds at all.
+func TestStandingStillDrawsOnce(t *testing.T) {
+	left, right := 57.3, 57.3
+	tr := slowTraits(&left, &right)
+	start := time.Now()
+	for i := 0; i < 50; i++ {
+		tr.consume(scanAt(pose{x: 2}, start.Add(time.Duration(i)*200*time.Millisecond)))
+	}
+	if tr.integrated != 1 {
+		t.Errorf("%d sweeps drawn standing still", tr.integrated)
+	}
+}

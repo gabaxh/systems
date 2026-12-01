@@ -121,6 +121,7 @@ func TestALoopIsFusedWithTheChain(t *testing.T) {
 // least sure, within the search's range and MaxSearchMetres.
 func TestTheWindowFollowsTheUncertainty(t *testing.T) {
 	c := testCloser()
+	c.cfg.SearchSigmas = 3
 	for _, tc := range []struct {
 		cov  mat3
 		want float64
@@ -149,6 +150,7 @@ func TestTheWindowShrinksWhereALoopPins(t *testing.T) {
 		return step
 	})
 	c := testCloser()
+	c.cfg.SearchSigmas = 3
 	last := len(m.frames) - 1
 	far := c.candidates(m, last)
 	if len(far) == 0 {
